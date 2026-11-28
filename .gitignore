@@ -1,0 +1,41 @@
+# 本地配置与凭据
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python 缓存与虚拟环境
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 构建输出、日志和本地下载
+/build/
+/dist/
+/downloads/
+*.log
+
+# 镜像归档与安装包
+*.tar
+*.tar.gz
+*.tar.xz
+*.tgz
+*.whl
+*.run
+*.deb
+*.rpm
+
+# 模型权重
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.onnx
+
+# 编辑器与系统文件
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
