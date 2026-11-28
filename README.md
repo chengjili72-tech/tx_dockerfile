@@ -12,6 +12,10 @@
 
 配置中的 950 为上游算子包系列。本次验证环境为 Ascend950PR / x86_64；其它硬件、架构及驱动组合未验证。当前未发布镜像。
 
+## 与参考镜像的组件差异
+
+三套配方与 `ptm_2610_preview14` 的差异单独保存在[组件差异说明](docs/reference-image-differences.md)，完整缺失项及版本见 [CSV 清单](docs/reference-image-missing-components.csv)。当前仍缺参考镜像中的自定义算子、Toolbox 及部分训练生态组件，具体以该说明的镜像快照为准。
+
 ## 新增组件与在线来源
 
 | 组件 | 版本或分支 | 在线来源 |
