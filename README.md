@@ -8,13 +8,35 @@
 | --- | --- | --- | --- | --- | --- |
 | `9.2.2-950-ubuntu22.04-py3.12-torch2.14` | 9.2.2 / 950 | Ubuntu 22.04 | 3.12.16 | 2.14.0+cpu | 2.14.0 |
 
-配置中的 950 为上游算子包系列；实际硬件及驱动兼容性仍需在目标设备上验证。当前未发布镜像。
+配置中的 950 为上游算子包系列。本次验证环境为 Ascend950PR / x86_64；其它硬件、架构及驱动组合未验证。当前未发布镜像。
+
+## 新增组件与在线来源
+
+| 组件 | 版本或分支 | 在线来源 |
+| --- | --- | --- |
+| Triton-Ascend | 3.6.0.post2 | [官方发布文件](https://github.com/triton-lang/triton-ascend/releases/tag/v3.6.0.post2) |
+| TransformerEngineNPU | 26.2.0_release_v2.17 / 2.17.1 | [GitCode 仓库](https://gitcode.com/Ascend/TransformerEngineNPU.git) |
+| DeepEP | main | [lueelu/DeepEP](https://github.com/lueelu/DeepEP.git) |
+| SHMEM | DeepEP 子模块锁定的提交 | [cann/shmem](https://gitcode.com/cann/shmem.git) |
+| nlohmann/json | v3.11.3，SHMEM 构建依赖 | [在线镜像仓库](https://gitcode.com/GitHub_Trending/js/json.git) |
+
+TransformerEngineNPU 分支及 DeepEP 仓库地址取自参考镜像 `mirrors.tencent.com/taiji-ptm-mirrors/ubuntu24.04-cann9.2.0-py3.13-torch2.10:ptm_2610_preview14` 的 Git 信息。所有新增组件通过在线地址安装，不复制参考镜像中的 wheel 或编译产物。
+
+Triton wheel 按构建架构选择，Python 3.12 / x86_64 的实际地址为：
+
+```text
+https://github.com/triton-lang/triton-ascend/releases/download/v3.6.0.post2/triton_ascend-3.6.0.post2-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+```
+
+按 Triton 官方依赖安装 NumPy 1.26.4、SciPy 1.13.1，并保留 `torch==2.14.0+cpu` / `torch-npu==2.14.0`。这次版本调整已获确认，不沿用此前保留 NumPy 2.5.5 的约定。
+
+DeepEP 主机工程和 Triton 主机辅助模块原先使用 C++17，与 torch 2.14 的 C++20 头文件要求不符。Dockerfile 末尾显式调整这两处主机编译设置，NPU 内核的编译设置保持上游实现。
 
 ## 上游来源与扩展
 
 基础文件来自 [Ascend/cann-container-image](https://github.com/Ascend/cann-container-image/blob/9f44e16e6b6dd58dee6d85a436dede7f7b6594c7/cann/9.2.2-950-ubuntu22.04-py3.12/Dockerfile)，对应文件最近一次修改的提交为 `9f44e16e6b6dd58dee6d85a436dede7f7b6594c7`，保留上游 Apache-2.0 许可证，见 [LICENSE](LICENSE)。
 
-保留上游 Dockerfile 格式，当前在文件末尾追加：
+保留上游 Dockerfile 格式，以下为末尾扩展的 torch 安装段：
 
 ```dockerfile
 # Note: Install PyTorch CPU and torch-npu
@@ -22,7 +44,7 @@ RUN pip3 install --no-cache-dir torch==2.14.0+cpu --index-url https://download.p
     pip install --no-cache-dir torch-npu==2.14.0 --extra-index-url https://ascend.devcloud.huaweicloud.com/pypi/simple/
 ```
 
-后续组件继续在该 Dockerfile 末尾追加安装步骤。
+该段之后依次在线安装 Triton-Ascend、TransformerEngineNPU，构建 SHMEM 和 DeepEP，并应用上述 C++20 主机编译设置。后续组件继续在该 Dockerfile 末尾追加安装步骤。
 
 ## 命名约定
 
@@ -48,45 +70,79 @@ docker build \
 
 ARM64 主机将 `TARGETPLATFORM` 改为 `linux/arm64`，基础镜像和构建主机架构需保持匹配。跨架构构建需另外配置 Buildx 和模拟器。
 
-可通过 `--build-arg BASE_IMAGE=<基础镜像地址>` 替换基础镜像。构建依赖 Ubuntu 软件源、Python 源码、CANN 安装包和 Python 软件源的网络访问；本机如需代理，可额外传入 `--network=host --build-arg http_proxy --build-arg https_proxy`。
+可通过 `--build-arg BASE_IMAGE=<基础镜像地址>` 替换基础镜像。新增组件默认分支可分别用 `--build-arg TENPU_BRANCH=26.2.0_release_v2.17`、`--build-arg DEEPEP_BRANCH=main` 指定；需要重新获取移动分支的最新提交时，使用 `--no-cache` 避免复用旧的 clone 层。构建依赖 Ubuntu 软件源、Python 源码、CANN 安装包和 Python 软件源的网络访问；本机如需代理，可额外传入 `--network=host --build-arg http_proxy --build-arg https_proxy`。
 
 ## 验证
 
 当前验证记录（2026-11-28，linux/amd64）：
 
-- 上游原文前缀逐字校验通过，仅在末尾追加安装步骤；13 个 `RUN` 指令通过 Bash 语法检查。
-- 完整 Docker 镜像构建通过，Python 3.12.16、`torch==2.14.0+cpu`、`torch-npu==2.14.0` 版本检查通过。
-- 通过上游默认 ENTRYPOINT 启动容器，`torch` / `torch_npu` 导入及 CPU 张量运算通过；`torch.version.cuda is None`。
-- 构建时使用本机代理和 host 网络，保留所有上游下载地址。
-- `pip check` 仍报告上游工具缺失依赖和 `mindstudio-kl` 的 NumPy 版本冲突，详见下表。按当前维护约定暂不处理，保留上游安装结果；构建、导入及 CPU/NPU 运算验证已通过。
-- NPU 复测通过：0、3、5、6、7 号卡均识别为 `Ascend950PR_957b`，分别完成数据传输、加法、16×16 矩阵乘法和同步检查，计算结果与 CPU 对照一致。每次用 `ASCEND_RT_VISIBLE_DEVICES=<卡号>` 限定一张卡，进程内使用 `npu:0`。
-- 本机普通设备映射容器返回 `Device or resource busy` / DCMI `-8020`；使用临时 `--privileged` 测试容器和只读驱动挂载后可正常访问健康卡。此前 `NPU available: False` 不能作为所有卡均不可用或镜像不兼容的结论。
-- 健康查询结果：0、3、5、6、7 号卡为 OK，2 号卡有 `80F78009` 告警，1、4 号卡查询超时；告警和超时卡未执行运算测试。
-- ARM64 构建尚未测试。镜像仅在本地构建，未上传镜像仓库。
+- 上游 CANN Dockerfile 前缀逐字校验通过，新增组件均在末尾追加。
+- 全量镜像构建通过，保留 Python 3.12.16、`torch==2.14.0+cpu`、`torch-npu==2.14.0`。
+- Triton-Ascend 3.6.0.post2：NPU 向量加法通过，包含不能整除 block 的尾部 mask。
+- TransformerEngineNPU 2.17.1：RMSNorm 前向、输入梯度及权重梯度与 CPU 参考结果对照通过。
+- DeepEP 0.1.0.dev5：wheel 内 SHMEM 库校验、两个原生扩展加载通过。健康的 5、6 号卡完成 V2 / EP2 / BF16 dispatch/combine 精度及事件依赖验证，两个 rank 均输出 `PUBLIC_PRECISION_PASSED`，退出码为 0；tokens=9、hidden=256、top-k=2、每 rank 4 个专家、AIV=8，显式选择 `global_clos` / UDMA 后端。
+- NumPy 1.26.4、SciPy 1.13.1 版本检查通过，原 `mindstudio-kl` 的 NumPy 冲突已随 Triton 依赖调整消除。
+- 本机通过临时 `--privileged` 容器及只读驱动挂载验证。普通设备映射容器此前返回 `Device or resource busy` / DCMI `-8020`，不能据此判断健康 NPU 或镜像不可用。
+- 新增组件单卡测试使用健康的 3 号卡（`Ascend950PR_957b`），双卡通信使用健康的 5、6 号卡。3、5 号卡组合的 SHMEM 初始化因没有可用 EID 通信路由而失败，不能将所有健康卡组合视为均已通过通信验证。告警或查询超时的卡不参与测试；ARM64 构建尚未测试。
+- `pip check` 仍报告下表所列的上游附带工具缺失依赖，按此前约定暂不处理。镜像仅在本地构建，未上传镜像仓库。
 
-本次构建的镜像 ID：`sha256:f6caa770902e99cba596764dcd77dac5d04fb058e9cc8c1efb30cc36d7d4275d`。
+本次镜像 ID：`sha256:c1b8556462e24b94155b122f7b8c6344c785274e41b74dc52f508406c474572c`。
 
-### 上游依赖检查问题
+实际构建的在线源码提交：
 
-| 组件 | `pip check` 检出的依赖问题 |
-| --- | --- |
-| cann-ops-nn 1.0.1 | 缺少 ninja |
-| cannsim 0.1.0 | 缺少 plotly |
-| mindstudio-kpp 26.2.0 | 缺少 pandas、plotly |
-| ms-service-profiler 26.0.0 | 缺少 loguru、matplotlib、msguard、opentelemetry-exporter-otlp-proto-grpc、opentelemetry-exporter-otlp-proto-http、packaging、pandas、pydantic |
-| msboost 26.2.0 | 缺少 colorlog、pydantic |
-| mindstudio-kl 26.2.0 | 要求 numpy<=1.26.4，实际为 2.5.5 |
-
-NumPy 冲突的具体约束：
-
-| 已安装组件 | 声明的 NumPy 依赖 | 当前 NumPy 2.5.5 是否满足 |
+| 组件 | 分支/标签 | 提交 |
 | --- | --- | --- |
-| mindstudio-kl 26.2.0 | numpy<=1.26.4 | 不满足 |
-| scipy 1.18.1 | numpy>=2.0.0,<2.8 | 满足 |
+| TransformerEngineNPU | 26.2.0_release_v2.17 | `e4139353c7f698c780d08f65077b6fa6c51a8a49` |
+| DeepEP | main | `5eab714f8cfc5efb8b550a4e35de013776514179` |
+| SHMEM | DeepEP 锁定的子模块 | `7af7bf48410abca964a5edd246d243600d634b66` |
 
-两个组件的 NumPy 版本范围没有交集。上游未固定 `numpy` 和 `scipy` 的版本，本次安装得到上述组合；仅将 NumPy 降至 1.26.4 会进一步违反 SciPy 1.18.1 的依赖要求。当前明确接受并忽略这一冲突，不调整 NumPy/SciPy 版本。
+DeepEP 主机工程在上述主线提交上将 `CMAKE_CXX_STANDARD` 从 17 调整为 20。Triton 使用官方 3.6.0.post2 wheel，再将其 `triton/backends/ascend/utils.py` 中主机辅助模块的 `-std=c++17` 改为 `-std=c++20`。这两项调整均显式记录在 Dockerfile 中。
 
-以上问题不影响本次已通过的 torch / torch-npu 导入、CPU 及 NPU 运算测试，但相关 CANN 工具的功能尚未验证。按当前维护约定，缺失依赖暂不补装。Dockerfile 保留上游原文，只在末尾追加指定的 torch/torch-npu 安装命令；后续组件继续从文件末尾添加。
+### 尚未补装的上游工具依赖
+
+| 组件 | 当前缺失依赖 |
+| --- | --- |
+| cannsim 0.1.0 | plotly |
+| mindstudio-kpp 26.2.0 | plotly |
+| ms-service-profiler 26.0.0 | loguru、matplotlib、msguard、opentelemetry-exporter-otlp-proto-grpc、opentelemetry-exporter-otlp-proto-http、pydantic |
+| msboost 26.2.0 | colorlog、pydantic |
+
+Triton/TENPU/DeepEP 所需的 pandas、packaging、ninja 等依赖已随本次安装提供。上表仅描述 `pip check` 的实际剩余结果，相关工具尚未做完整功能验证。
+
+### 复现新增组件单卡验证
+
+在仓库根目录执行，将设备号换为当前健康卡。该命令会首次编译 Triton 主机辅助模块和 NPU 内核：
+
+```bash
+docker run --rm --privileged --network host \
+    -e ASCEND_RT_VISIBLE_DEVICES=3 \
+    --mount type=bind,src=/usr/local/Ascend/driver,dst=/usr/local/Ascend/driver,readonly \
+    --mount type=bind,src="$PWD/scripts/verify_components.py",dst=/tmp/verify_components.py,readonly \
+    tx_dockerfile:9.2.2-950-ubuntu22.04-py3.12-torch2.14 \
+    python3 /tmp/verify_components.py
+```
+
+该脚本检查版本、Triton 内核、TENPU RMSNorm 前后向及 DeepEP 原生库加载，不将库加载成功等同于多卡通信验证。
+
+### 复现 DeepEP 双卡通信验证
+
+下面使用本次验证通过的 5、6 号卡组合，运行镜像内在线克隆的上游用例。两个 TCP 端口需空闲；此用例显式选择 Clos 后端，不验证自动拓扑识别。
+
+```bash
+docker run --rm --privileged --network host --shm-size=1g --ulimit memlock=-1:-1 \
+    -e ASCEND_RT_VISIBLE_DEVICES=5,6 \
+    --mount type=bind,src=/usr/local/Ascend/driver,dst=/usr/local/Ascend/driver,readonly \
+    --mount type=bind,src=/usr/local/dcmi,dst=/usr/local/dcmi,readonly \
+    tx_dockerfile:9.2.2-950-ubuntu22.04-py3.12-torch2.14 \
+    timeout -k 5s 180s python3 -u /opt/src/DeepEP/tests/clos/source/test_v1_v2_shared_backend.py \
+        --api v2 --public-clos --auto-policy --ep-size 2 \
+        --num-tokens 9 --hidden 256 --num-topk 2 --experts-per-rank 4 \
+        --num-aiv 8 --check-events \
+        --dist-init-method tcp://127.0.0.1:29581 \
+        --shmem-ip-port tcp://127.0.0.1:29582
+```
+
+本次验证覆盖基础包的上述路径，未测试多机、性能、FP8 通信及可选 MegaMoE/EpGmmFused 组件。
 
 构建完成后可先验证 Python 和 CPU 版 PyTorch：
 

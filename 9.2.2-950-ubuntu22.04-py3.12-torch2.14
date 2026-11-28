@@ -216,3 +216,49 @@ ENTRYPOINT ["/bin/bash", "-c", "\
 # Note: Install PyTorch CPU and torch-npu
 RUN pip3 install --no-cache-dir torch==2.14.0+cpu --index-url https://download.pytorch.org/whl/cpu && \
     pip install --no-cache-dir torch-npu==2.14.0 --extra-index-url https://ascend.devcloud.huaweicloud.com/pypi/simple/
+
+# Note: Install the official Triton-Ascend release for Python 3.12.
+# Follow its declared NumPy/SciPy dependencies; do not replace the CPU PyTorch build.
+RUN ARCH=$(case "${TARGETPLATFORM}" in \
+        "linux/amd64") echo "x86_64" ;; \
+        "linux/arm64") echo "aarch64" ;; \
+        *) echo "Unsupported TARGETPLATFORM: ${TARGETPLATFORM}" && exit 1 ;; \
+    esac) && \
+    pip install --no-cache-dir \
+        https://github.com/triton-lang/triton-ascend/releases/download/v3.6.0.post2/triton_ascend-3.6.0.post2-cp312-cp312-manylinux_2_27_${ARCH}.manylinux_2_28_${ARCH}.whl
+
+# Note: Use the TransformerEngineNPU branch from the ptm_2610_preview14 reference image.
+# Disable build isolation to use the installed torch/torch-npu pair instead of downloading another framework.
+ARG TENPU_BRANCH=26.2.0_release_v2.17
+RUN pip install --no-cache-dir "packaging>=26.2" einops nvdlfw-inspect && \
+    git clone --depth 1 --branch ${TENPU_BRANCH} \
+        https://gitcode.com/Ascend/TransformerEngineNPU.git /opt/src/TransformerEngineNPU && \
+    pip install --no-cache-dir --no-build-isolation /opt/src/TransformerEngineNPU
+
+# Note: Build DeepEP from the reference image's repository, following its main branch.
+# Fetch SHMEM online at the submodule revision locked by DeepEP; build it for Ascend950 first.
+# Build against the installed torch/torch-npu without isolated framework downloads.
+ARG DEEPEP_BRANCH=main
+RUN pip install --no-cache-dir ninja && \
+    git clone --depth 1 --branch ${DEEPEP_BRANCH} \
+        https://github.com/lueelu/DeepEP.git /opt/src/DeepEP && \
+    cd /opt/src/DeepEP && \
+    git submodule update --init --recursive third-party/shmem && \
+    pip install --no-cache-dir -r requirements-build.txt && \
+    source /usr/local/Ascend/ascend-toolkit/set_env.sh && \
+    source /usr/local/Ascend/cann-9.2.2/share/info/ascendnpu-ir/bin/set_env.sh && \
+    CMAKE_BUILD_PARALLEL_LEVEL=8 python3 scripts/build_shmem.py
+
+# Note: PyTorch 2.14 headers require C++20; adjust DeepEP's host project only.
+# Keep the separate Ascend device compiler settings supplied by DeepEP unchanged.
+RUN cd /opt/src/DeepEP && \
+    sed -i 's/set(CMAKE_CXX_STANDARD 17)/set(CMAKE_CXX_STANDARD 20)/' CMakeLists.txt && \
+    source /usr/local/Ascend/ascend-toolkit/set_env.sh && \
+    source /usr/local/Ascend/cann-9.2.2/share/info/ascendnpu-ir/bin/set_env.sh && \
+    export CMAKE_BUILD_PARALLEL_LEVEL=8 && \
+    DEEPEP_NPU_ARCH=Ascend950 pip install --no-cache-dir --no-build-isolation --no-deps .
+
+# Note: Triton-Ascend 3.6.0.post2 also compiles its torch-based host helper as C++17.
+# Use C++20 for this helper with torch 2.14; leave NPU kernel compilation unchanged.
+RUN TRITON_ASCEND_UTILS=$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib") + "/triton/backends/ascend/utils.py")') && \
+    sed -i 's/"-std=c++17"/"-std=c++20"/' "${TRITON_ASCEND_UTILS}"
