@@ -7,6 +7,8 @@
 | Dockerfile 文件名 | CANN / 设备系列 | 系统 | Python | PyTorch | torch-npu |
 | --- | --- | --- | --- | --- | --- |
 | `9.2.2-950-ubuntu22.04-py3.12-torch2.14` | 9.2.2 / 950 | Ubuntu 22.04 | 3.12.16 | 2.14.0+cpu | 2.14.0 |
+| `9.2.2-950-ubuntu22.04-py3.13-torch2.10` | 9.2.2 / 950 | Ubuntu 22.04 | 3.13.16 | 2.10.0+cpu | 2.10.0.post7 |
+| `9.2.2-950-tlinux4.6-py3.13-torch2.10` | 9.2.2 / 950 | TencentOS Server 4 / update 6 | 3.13.16 | 2.10.0+cpu | 2.10.0.post7 |
 
 配置中的 950 为上游算子包系列。本次验证环境为 Ascend950PR / x86_64；其它硬件、架构及驱动组合未验证。当前未发布镜像。
 
@@ -28,15 +30,38 @@ Triton wheel 按构建架构选择，Python 3.12 / x86_64 的实际地址为：
 https://github.com/triton-lang/triton-ascend/releases/download/v3.6.0.post2/triton_ascend-3.6.0.post2-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
 ```
 
-按 Triton 官方依赖安装 NumPy 1.26.4、SciPy 1.13.1，并保留 `torch==2.14.0+cpu` / `torch-npu==2.14.0`。这次版本调整已获确认，不沿用此前保留 NumPy 2.5.5 的约定。
+Python 3.12 版本按 Triton 官方依赖安装 NumPy 1.26.4、SciPy 1.13.1，并保留 `torch==2.14.0+cpu` / `torch-npu==2.14.0`。
 
-DeepEP 主机工程和 Triton 主机辅助模块原先使用 C++17，与 torch 2.14 的 C++20 头文件要求不符。Dockerfile 末尾显式调整这两处主机编译设置，NPU 内核的编译设置保持上游实现。
+DeepEP 主机工程和 Triton 主机辅助模块原先使用 C++17，与 torch 2.14 的 C++20 头文件要求不符。Python 3.12 / torch 2.14 配方末尾显式调整这两处主机编译设置，NPU 内核的编译设置保持上游实现；torch 2.10 配方无需此调整。
+
+## Python 3.13 变体
+
+两个新增文件基于当前构建文件维护，使用 Python 3.13.16、`torch==2.10.0+cpu` 和 `torch-npu==2.10.0.post7`。Triton-Ascend 保持 3.6.0.post2，TENPU 保持 `26.2.0_release_v2.17` 分支，DeepEP 保持 `lueelu/DeepEP` 的 `main` 分支。
+
+在线 Python 源码地址为 `https://repo.huaweicloud.com/python/3.13.16/Python-3.13.16.tgz`；Triton 使用相同官方发布目录下的 `cp313-cp313` wheel。torch/torch-npu 使用上文软件源及配置表中的版本。torch 2.10 版本使用 Triton/DeepEP 上游默认的 C++17 主机编译设置，不应用 torch 2.14 的两项 C++20 调整。
+
+TLinux 版本通过只读 SSH 检查确认参考系统为 TencentOS Server 4 / update 6，发行包为 `tencentos-release-4.6-2.tl4`，x86_64、glibc 2.38。基础镜像采用 [tencentos/tencentos4:4.6-v20261111](https://hub.docker.com/r/tencentos/tencentos4/tags)，已核对其发行包及 glibc 与参考主机一致。此文件将 APT 依赖转换为 DNF/RPM 依赖，目前限定 `linux/amd64`。
+
+两个 Python 3.13 版本使用 NumPy 1.26.4、SciPy 1.15.1，遵循 Triton 的依赖声明。NumPy 在 PyPI 没有 cp313 wheel，因此 pip 从[官方 PyPI 源码](https://pypi.org/project/numpy/1.26.4/#files)在线构建，不复制参考镜像的 wheel。已在干净的 Python 3.13.16 环境成功构建 NumPy，并通过矩阵乘法、求逆、FFT 及广播检查。NumPy 1.26.4 的[官方支持范围](https://numpy.org/devdocs/release/1.26.4-notes.html)为 Python 3.9–3.12；此处 Python 3.13 的可用范围以实际构建及组件测试为准。两个新变体的完整镜像构建、单卡组件测试和 5/6 号卡的 EP2 通信精度/事件测试均已通过。
+
+Python 3.13 变体验证状态：
+
+| 变体 | 完整构建 | 单卡 NumPy/Triton/TENPU/DeepEP 加载 | DeepEP V2 EP2 精度/事件 |
+| --- | --- | --- | --- |
+| Ubuntu 22.04 / Python 3.13 | 通过 | 通过，3 号卡 | 通过，5/6 号卡 |
+| TLinux 4.6 / Python 3.13 | 通过 | 通过，3 号卡 | 通过，5/6 号卡 |
+
+Ubuntu 镜像 ID：`sha256:ada53d7eebfcc24e84b49a61d7e7ad7b54aec8d583d067db1b6535d962916320`。
+
+TLinux 镜像 ID：`sha256:29733b30d607cd09ec08ed9e1eb00b079df6a80b12f84c6d6f08e2a9d26f8881`。新增变体使用 `--profile py313-torch210` 运行下文同一验证脚本；双卡测试沿用下文的 EP2 参数，分别确认两个 rank 的成功标记和进程退出码。
+
+Python 3.13 下，CANN 自带 `te 0.4.0` 的 wheel 元数据仍标记 `cp312-cp312-linux_x86_64`，因此 `pip check` 报平台标签不匹配。该包没有登记原生扩展文件，`import te` 已通过，参考环境也带有同一标签；保留上游元数据，仅记录这一限制，未验证 TBE 工具的全部功能。它与本次安装的 `transformer_engine` 是不同组件。
 
 ## 上游来源与扩展
 
 基础文件来自 [Ascend/cann-container-image](https://github.com/Ascend/cann-container-image/blob/9f44e16e6b6dd58dee6d85a436dede7f7b6594c7/cann/9.2.2-950-ubuntu22.04-py3.12/Dockerfile)，对应文件最近一次修改的提交为 `9f44e16e6b6dd58dee6d85a436dede7f7b6594c7`，保留上游 Apache-2.0 许可证，见 [LICENSE](LICENSE)。
 
-保留上游 Dockerfile 格式，以下为末尾扩展的 torch 安装段：
+保留上游 Dockerfile 格式，以下为 Python 3.12 / torch 2.14 配方末尾扩展的 torch 安装段；Python 3.13 配方使用配置表中对应版本：
 
 ```dockerfile
 # Note: Install PyTorch CPU and torch-npu
@@ -44,7 +69,7 @@ RUN pip3 install --no-cache-dir torch==2.14.0+cpu --index-url https://download.p
     pip install --no-cache-dir torch-npu==2.14.0 --extra-index-url https://ascend.devcloud.huaweicloud.com/pypi/simple/
 ```
 
-该段之后依次在线安装 Triton-Ascend、TransformerEngineNPU，构建 SHMEM 和 DeepEP，并应用上述 C++20 主机编译设置。后续组件继续在该 Dockerfile 末尾追加安装步骤。
+该段之后依次在线安装 Triton-Ascend、TransformerEngineNPU，构建 SHMEM 和 DeepEP；仅 torch 2.14 配方应用上述 C++20 主机编译设置。后续组件继续在对应 Dockerfile 末尾追加安装步骤。
 
 ## 命名约定
 
@@ -58,7 +83,7 @@ Dockerfile 直接存放在仓库根目录，文件名采用：
 
 ## 构建
 
-在仓库根目录执行，下面为 x86_64 主机的构建示例：
+在仓库根目录执行，下面为 x86_64 主机的构建示例。构建其它变体时，将 `-f` 后的文件名和 `-t` 后的标签替换为配置表中对应的文件名：
 
 ```bash
 docker build \
@@ -68,7 +93,7 @@ docker build \
     .
 ```
 
-ARM64 主机将 `TARGETPLATFORM` 改为 `linux/arm64`，基础镜像和构建主机架构需保持匹配。跨架构构建需另外配置 Buildx 和模拟器。
+Ubuntu 配方保留 `TARGETPLATFORM=linux/arm64` 构建入口，但尚未验证；基础镜像和构建主机架构需保持匹配。TLinux 配方当前限定 `linux/amd64`。跨架构构建需另外配置 Buildx 和模拟器。
 
 可通过 `--build-arg BASE_IMAGE=<基础镜像地址>` 替换基础镜像。新增组件默认分支可分别用 `--build-arg TENPU_BRANCH=26.2.0_release_v2.17`、`--build-arg DEEPEP_BRANCH=main` 指定；需要重新获取移动分支的最新提交时，使用 `--no-cache` 避免复用旧的 clone 层。构建依赖 Ubuntu 软件源、Python 源码、CANN 安装包和 Python 软件源的网络访问；本机如需代理，可额外传入 `--network=host --build-arg http_proxy --build-arg https_proxy`。
 
@@ -84,11 +109,11 @@ ARM64 主机将 `TARGETPLATFORM` 改为 `linux/arm64`，基础镜像和构建主
 - NumPy 1.26.4、SciPy 1.13.1 版本检查通过，原 `mindstudio-kl` 的 NumPy 冲突已随 Triton 依赖调整消除。
 - 本机通过临时 `--privileged` 容器及只读驱动挂载验证。普通设备映射容器此前返回 `Device or resource busy` / DCMI `-8020`，不能据此判断健康 NPU 或镜像不可用。
 - 新增组件单卡测试使用健康的 3 号卡（`Ascend950PR_957b`），双卡通信使用健康的 5、6 号卡。3、5 号卡组合的 SHMEM 初始化因没有可用 EID 通信路由而失败，不能将所有健康卡组合视为均已通过通信验证。告警或查询超时的卡不参与测试；ARM64 构建尚未测试。
-- `pip check` 仍报告下表所列的上游附带工具缺失依赖，按此前约定暂不处理。镜像仅在本地构建，未上传镜像仓库。
+- `pip check` 仍报告下表所列的上游附带工具缺失依赖，暂不补装这些附带工具依赖。镜像仅在本地构建，未上传镜像仓库。
 
 本次镜像 ID：`sha256:c1b8556462e24b94155b122f7b8c6344c785274e41b74dc52f508406c474572c`。
 
-实际构建的在线源码提交：
+三套配置实际构建采用的在线源码提交一致：
 
 | 组件 | 分支/标签 | 提交 |
 | --- | --- | --- |
@@ -96,7 +121,7 @@ ARM64 主机将 `TARGETPLATFORM` 改为 `linux/arm64`，基础镜像和构建主
 | DeepEP | main | `5eab714f8cfc5efb8b550a4e35de013776514179` |
 | SHMEM | DeepEP 锁定的子模块 | `7af7bf48410abca964a5edd246d243600d634b66` |
 
-DeepEP 主机工程在上述主线提交上将 `CMAKE_CXX_STANDARD` 从 17 调整为 20。Triton 使用官方 3.6.0.post2 wheel，再将其 `triton/backends/ascend/utils.py` 中主机辅助模块的 `-std=c++17` 改为 `-std=c++20`。这两项调整均显式记录在 Dockerfile 中。
+Python 3.12 / torch 2.14 配方在上述 DeepEP 主线提交上将 `CMAKE_CXX_STANDARD` 从 17 调整为 20；安装 Triton 官方 3.6.0.post2 wheel 后，将其 `triton/backends/ascend/utils.py` 中主机辅助模块的 `-std=c++17` 改为 `-std=c++20`。两项调整均显式记录在该 Dockerfile 中，Python 3.13 / torch 2.10 配方保留上游 C++17 设置。
 
 ### 尚未补装的上游工具依赖
 
@@ -122,7 +147,7 @@ docker run --rm --privileged --network host \
     python3 /tmp/verify_components.py
 ```
 
-该脚本检查版本、Triton 内核、TENPU RMSNorm 前后向及 DeepEP 原生库加载，不将库加载成功等同于多卡通信验证。
+该脚本检查版本、NumPy 线性代数/FFT、NumPy–Torch–NPU 数据往返、Triton 内核、TENPU RMSNorm 前后向及 DeepEP 原生库加载，不将库加载成功等同于多卡通信验证。两个 Python 3.13 变体使用对应的镜像标签，并在脚本命令末尾追加 `--profile py313-torch210`；默认配置为 `py312-torch214`。
 
 ### 复现 DeepEP 双卡通信验证
 
