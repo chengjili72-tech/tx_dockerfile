@@ -13,7 +13,7 @@
 | TencentOS Server 4 / update 6 | 3.13.16 | 2.10.0+cpu | 2.10.0.post7 | [Dockerfile](cann/9.2.2/9.2.2-950-tlinux4.6-py3.13-torch2.10) | [Dockerfile](cann/9.2.3/9.2.3-950-tlinux4.6-py3.13-torch2.10) |
 | Ubuntu 22.04 | 3.14.10 | 2.13.0+cpu | 2.13.0 | [Dockerfile](cann/9.2.2/9.2.2-950-ubuntu22.04-py3.14-torch2.13) | [Dockerfile](cann/9.2.3/9.2.3-950-ubuntu22.04-py3.14-torch2.13) |
 
-CANN 9.2.3 使用社区下载中心的 Ascend-cann 合一包，通过 `--whitelist=toolkit` 选择 Toolkit，950 Ops 和 NNAL 分别安装。镜像运行时使用宿主机驱动。[昇腾下载中心](https://www.hiascend.com/developer/download/cann) · [合一包安装参数](https://www.hiascend.com/doc_center/source/zh/CANNCommunityEdition/920beta2/softwareinst/instg/instg_0050.html)
+CANN 9.2.3 使用独立 Toolkit 包，并分别安装 950 Ops 和 NNAL。镜像运行时使用宿主机驱动。[昇腾上游 Dockerfile](https://github.com/Ascend/cann-container-image/blob/main/cann/9.2.3-950-ubuntu22.04-py3.12/Dockerfile)
 
 ## 与参考镜像的组件差异
 
@@ -108,9 +108,9 @@ Ubuntu 配方保留 `TARGETPLATFORM=linux/arm64` 构建入口，但尚未验证�
 
 ### CANN 9.2.3 快速验证
 
-2026-12-07 核验了 x86_64 和 aarch64 的 Ascend-cann、950 Ops、NNAL 下载链接。四个新配方均完成 linux/amd64 的 Buildx 静态检查，三个 Ubuntu 配方也完成 linux/arm64 静态检查。两处 `UndefinedVar` 提示来自原有环境变量写法，检查未发现新增问题。
+2026-12-07 核验了 x86_64 和 aarch64 的 Toolkit、950 Ops、NNAL 下载链接。四个新配方均完成 linux/amd64 的 Buildx 静态检查，三个 Ubuntu 配方也完成 linux/arm64 静态检查。两处 `UndefinedVar` 提示来自原有环境变量写法，检查未发现新增问题。
 
-在 x86_64 的 Ubuntu 22.04 / Python 3.14 容器中安装并验证了 CANN 9.2.3 Toolkit、950 Ops 和 NNAL。Bisheng 版本查询、PyACL 导入和 ATB 库文件检查通过。本轮实测范围为 CANN 安装及环境加载。
+在 x86_64 的 Ubuntu 22.04 / Python 3.14 容器中完成了 CANN 9.2.3 独立 Toolkit 安装和 Bisheng 版本查询。950 Ops、NNAL、ATB 和 PyACL 的原始安装验证见 [PR #2](https://github.com/chengjili72-tech/tx_dockerfile/pull/2)。
 
 CANN 9.2.2 / Python 3.14 / PyTorch 2.13 的完整构建、单卡组件测试及双卡 DeepEP V2 EP2 验证见 [PR #1](https://github.com/chengjili72-tech/tx_dockerfile/pull/1)。
 
