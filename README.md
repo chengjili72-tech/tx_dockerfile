@@ -4,23 +4,26 @@
 
 ## 镜像配置
 
-| Dockerfile 文件名 | CANN / 设备系列 | 系统 | Python | PyTorch | torch-npu |
-| --- | --- | --- | --- | --- | --- |
-| `9.2.2-950-ubuntu22.04-py3.12-torch2.14` | 9.2.2 / 950 | Ubuntu 22.04 | 3.12.16 | 2.14.0+cpu | 2.14.0 |
-| `9.2.2-950-ubuntu22.04-py3.13-torch2.10` | 9.2.2 / 950 | Ubuntu 22.04 | 3.13.16 | 2.10.0+cpu | 2.10.0.post7 |
-| `9.2.2-950-tlinux4.6-py3.13-torch2.10` | 9.2.2 / 950 | TencentOS Server 4 / update 6 | 3.13.16 | 2.10.0+cpu | 2.10.0.post7 |
+以下 Dockerfile 面向 Ascend 950，按 CANN 版本存放。链接指向对应的构建文件。
 
-配置中的 950 为上游算子包系列。本次验证环境为 Ascend950PR / x86_64；其它硬件、架构及驱动组合未验证。当前未发布镜像。
+| 系统 | Python | PyTorch | torch-npu | CANN 9.2.2 | CANN 9.2.3 |
+| --- | --- | --- | --- | --- | --- |
+| Ubuntu 22.04 | 3.12.16 | 2.14.0+cpu | 2.14.0 | [Dockerfile](cann/9.2.2/9.2.2-950-ubuntu22.04-py3.12-torch2.14) | [Dockerfile](cann/9.2.3/9.2.3-950-ubuntu22.04-py3.12-torch2.14) |
+| Ubuntu 22.04 | 3.13.16 | 2.10.0+cpu | 2.10.0.post7 | [Dockerfile](cann/9.2.2/9.2.2-950-ubuntu22.04-py3.13-torch2.10) | [Dockerfile](cann/9.2.3/9.2.3-950-ubuntu22.04-py3.13-torch2.10) |
+| TencentOS Server 4 / update 6 | 3.13.16 | 2.10.0+cpu | 2.10.0.post7 | [Dockerfile](cann/9.2.2/9.2.2-950-tlinux4.6-py3.13-torch2.10) | [Dockerfile](cann/9.2.3/9.2.3-950-tlinux4.6-py3.13-torch2.10) |
+| Ubuntu 22.04 | 3.14.10 | 2.13.0+cpu | 2.13.0 | [Dockerfile](cann/9.2.2/9.2.2-950-ubuntu22.04-py3.14-torch2.13) | [Dockerfile](cann/9.2.3/9.2.3-950-ubuntu22.04-py3.14-torch2.13) |
+
+CANN 9.2.3 使用社区下载中心的 Ascend-cann 合一包，通过 `--whitelist=toolkit` 选择 Toolkit，950 Ops 和 NNAL 分别安装。镜像运行时使用宿主机驱动。[昇腾下载中心](https://www.hiascend.com/developer/download/cann) · [合一包安装参数](https://www.hiascend.com/doc_center/source/zh/CANNCommunityEdition/920beta2/softwareinst/instg/instg_0050.html)
 
 ## 与参考镜像的组件差异
 
-三套配方与 `ptm_2610_preview14` 的差异单独保存在[组件差异说明](docs/reference-image-differences.md)，完整缺失项及版本见 [CSV 清单](docs/reference-image-missing-components.csv)。当前仍缺参考镜像中的自定义算子、Toolbox 及部分训练生态组件，具体以该说明的镜像快照为准。
+三套 CANN 9.2.2 配方与 `ptm_2610_preview14` 的差异单独保存在[组件差异说明](docs/reference-image-differences.md)，完整缺失项及版本见 [CSV 清单](docs/reference-image-missing-components.csv)。当前仍缺参考镜像中的自定义算子、Toolbox 及部分训练生态组件，具体以该说明的镜像快照为准。
 
 ## 新增组件与在线来源
 
 | 组件 | 版本或分支 | 在线来源 |
 | --- | --- | --- |
-| Triton-Ascend | 3.6.0.post2 | [官方发布文件](https://github.com/triton-lang/triton-ascend/releases/tag/v3.6.0.post2) |
+| Triton-Ascend | 3.6.0.post2（Python 3.12/3.13），3.6.0+dev20261202（Python 3.14） | [官方发布文件](https://github.com/triton-lang/triton-ascend/releases/tag/v3.6.0.post2) · [Nightly 软件源](https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/triton-ascend/) |
 | TransformerEngineNPU | 26.2.0_release_v2.17 / 2.17.1 | [GitCode 仓库](https://gitcode.com/Ascend/TransformerEngineNPU.git) |
 | DeepEP | main | [lueelu/DeepEP](https://github.com/lueelu/DeepEP.git) |
 | SHMEM | DeepEP 子模块锁定的提交 | [cann/shmem](https://gitcode.com/cann/shmem.git) |
@@ -77,22 +80,22 @@ RUN pip3 install --no-cache-dir torch==2.14.0+cpu --index-url https://download.p
 
 ## 命名约定
 
-Dockerfile 直接存放在仓库根目录，文件名采用：
+Dockerfile 路径包含 CANN 版本和镜像配置。
 
 ```text
-<CANN版本>-<设备系列>-<系统及版本>-py<Python主次版本>-torch<PyTorch主次版本>
+cann/<CANN版本>/<CANN版本>-<设备系列>-<系统及版本>-py<Python主次版本>-torch<PyTorch主次版本>
 ```
 
-例如 `9.2.2-950-ubuntu22.04-py3.12-torch2.14`。需要区分其它组件版本时，继续在文件名末尾追加组件名及版本。
+例如 `cann/9.2.3/9.2.3-950-ubuntu22.04-py3.12-torch2.14`。需要区分其它组件版本时，继续在文件名末尾追加组件名及版本。
 
 ## 构建
 
-在仓库根目录执行，下面为 x86_64 主机的构建示例。构建其它变体时，将 `-f` 后的文件名和 `-t` 后的标签替换为配置表中对应的文件名：
+在 x86_64 主机上的仓库根目录执行。构建其它变体时，将 `-f` 改为配置表中的对应路径，将 `-t` 的标签改为该文件名。
 
 ```bash
 docker build \
     --build-arg TARGETPLATFORM=linux/amd64 \
-    -f 9.2.2-950-ubuntu22.04-py3.12-torch2.14 \
+    -f cann/9.2.2/9.2.2-950-ubuntu22.04-py3.12-torch2.14 \
     -t tx_dockerfile:9.2.2-950-ubuntu22.04-py3.12-torch2.14 \
     .
 ```
@@ -103,7 +106,17 @@ Ubuntu 配方保留 `TARGETPLATFORM=linux/arm64` 构建入口，但尚未验证�
 
 ## 验证
 
-当前验证记录（2026-11-28，linux/amd64）：
+### CANN 9.2.3 快速验证
+
+2026-12-07 核验了 x86_64 和 aarch64 的 Ascend-cann、950 Ops、NNAL 下载链接。四个新配方均完成 linux/amd64 的 Buildx 静态检查，三个 Ubuntu 配方也完成 linux/arm64 静态检查。两处 `UndefinedVar` 提示来自原有环境变量写法，检查未发现新增问题。
+
+在 x86_64 的 Ubuntu 22.04 / Python 3.14 容器中安装并验证了 CANN 9.2.3 Toolkit、950 Ops 和 NNAL。Bisheng 版本查询、PyACL 导入和 ATB 库文件检查通过。本轮实测范围为 CANN 安装及环境加载。
+
+CANN 9.2.2 / Python 3.14 / PyTorch 2.13 的完整构建、单卡组件测试及双卡 DeepEP V2 EP2 验证见 [PR #1](https://github.com/chengjili72-tech/tx_dockerfile/pull/1)。
+
+### CANN 9.2.2 / Python 3.12 验证记录
+
+验证日期为 2026-11-28，架构为 linux/amd64，设备为 Ascend950PR。
 
 - 上游 CANN Dockerfile 前缀逐字校验通过，新增组件均在末尾追加。
 - 全量镜像构建通过，保留 Python 3.12.16、`torch==2.14.0+cpu`、`torch-npu==2.14.0`。
