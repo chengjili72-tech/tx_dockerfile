@@ -2,7 +2,16 @@
 
 用于维护昇腾（Ascend）容器镜像的 Dockerfile、构建说明及验证记录。
 
-## 镜像配置
+## CANN 9.3.0.P251 · Ascend 950 · x86_64
+
+| Python | PyTorch | torch-npu B090 | Ubuntu 24.04 | TencentOS Server 4 |
+|---|---|---|---|---|
+| 3.13.16 | 2.10.0+cpu | 2.10.0.post8 | [Dockerfile](cann/9.3.0/9.3.0-950-ubuntu24.04-py3.13-torch2.10) | [Dockerfile](cann/9.3.0/9.3.0-950-tlinux4.6-py3.13-torch2.10) |
+| 3.14.8 | 2.13.0+cpu | 2.13.0.post1 | [Dockerfile](cann/9.3.0/9.3.0-950-ubuntu24.04-py3.14-torch2.13) | [Dockerfile](cann/9.3.0/9.3.0-950-tlinux4.6-py3.14-torch2.13) |
+
+四份配方在线安装 PTA、Triton-Ascend 3.6.0.post3 和 TENPU，离线安装 CANN、Toolbox 及三个算子补丁。构建前请查看 [9.3.0 安装包清单、构建命令和验证方法](cann/9.3.0/README.md)。9.3.0 镜像不包含 DeepEP。下文的 DeepEP 和 SHMEM 说明适用于 9.2.x。
+
+## CANN 9.2.x 镜像配置
 
 以下 Dockerfile 面向 Ascend 950，按 CANN 版本存放。链接指向对应的构建文件。
 
