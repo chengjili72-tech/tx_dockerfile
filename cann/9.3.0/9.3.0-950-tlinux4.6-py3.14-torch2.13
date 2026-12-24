@@ -1,4 +1,4 @@
-# Stage 1. TencentOS 4 and build/runtime dependencies (x86_64).
+# Stage 1: Prepare the OS and compile CPython (Ascend 950, x86_64).
 ARG BASE_IMAGE=mirrors.tencent.com/tencentos/tencentos4:latest
 FROM ${BASE_IMAGE} AS os
 SHELL ["/bin/bash", "-eo", "pipefail", "-c"]
@@ -11,123 +11,124 @@ RUN test "$(uname -m)" = x86_64 && dnf -y install \
     openssh-server patchelf pciutils perftest pkgconf-pkg-config procps-ng psmisc unzip vim-enhanced wget xz zlib-devel && \
     dnf clean all && rm -rf /var/cache/dnf/* /var/log/dnf* /var/log/hawkey*
 
-# Stage 2. Offline Miniforge and ABI-specific Python environment.
 FROM os AS python-installer
-COPY common/miniforge.sh /tmp/miniforge.sh
-RUN bash /tmp/miniforge.sh -b -p /opt/conda && rm /tmp/miniforge.sh
-ENV CONDA_ENV_NAME=hunyuan4_tenpu CONDA_PREFIX=/opt/conda/envs/hunyuan4_tenpu \
-    PATH=/opt/conda/envs/hunyuan4_tenpu/bin:/opt/conda/bin:${PATH} \
-    PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONUNBUFFERED=1 ATB_CXX_ABI=1 \
-    LD_LIBRARY_PATH=/opt/tx_hy/cxx
-COPY py/conda/ /supply/conda/
-COPY config/build-info/conda-explicit.txt /opt/tx_hy/build-info/conda-explicit.txt
-RUN sed -E 's@^https://.*/@file:///supply/conda/@' /opt/tx_hy/build-info/conda-explicit.txt >/tmp/explicit && \
-    /opt/conda/bin/conda create -y --offline -n "${CONDA_ENV_NAME}" --file /tmp/explicit && \
-    rm -rf /opt/conda/pkgs && mkdir -p /opt/tx_hy/cxx && \
-    ln -s "${CONDA_PREFIX}/lib/libstdc++.so.6" /opt/tx_hy/cxx/
-COPY py/pip/ /supply/pip/
-RUN python -m pip install --no-compile --no-index --no-deps /supply/pip/*.whl && \
-    python -c 'import numpy as np; np.testing.assert_allclose(np.eye(3) @ np.eye(3), np.eye(3))'
+ARG JOBS=24
+ENV PYTHON_HOME=/usr/local/python3.14.8
+ENV PATH=${PYTHON_HOME}/bin:${PATH} \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_DEFAULT_TIMEOUT=120 PYTHONUNBUFFERED=1
+RUN curl -fsSL --retry 4 https://repo.huaweicloud.com/python/3.14.8/Python-3.14.8.tgz -o /tmp/python.tgz && \
+    echo 'a65b20a728f169f4e66ae143f40b1bd3d33c38d770251663f627c9767b79b210  /tmp/python.tgz' | sha256sum -c - && \
+    tar -xzf /tmp/python.tgz -C /tmp && cd /tmp/Python-3.14.8 && \
+    ./configure --enable-shared --prefix="$PYTHON_HOME" LDFLAGS="-Wl,-rpath,$PYTHON_HOME/lib" && \
+    make -s -j "$JOBS" && make -s altinstall > /tmp/install.log && \
+    cd "$PYTHON_HOME/bin" && ln -s python3.14 python3 && ln -s python3 python && \
+    ln -s pip3.14 pip3 && ln -s pip3 pip && \
+    python -c 'import ssl, bz2, lzma, sqlite3, ctypes, platform; assert platform.python_version() == "3.14.8"' && \
+    rm -rf /tmp/python.tgz /tmp/Python-3.14.8 /tmp/install.log
 
-# Stage 3. Separate CANN Toolkit, Ascend 950 kernels, NNAL and Toolbox.
+# Stage 2: Install CANN dependencies, followed by the local P251 installers.
 FROM python-installer AS cann-installer
-WORKDIR /tmp
-COPY common/Ascend-cann-toolkit_*.run /supply/toolkit.run
+ARG PIP_INDEX_URL=https://pypi.org/simple
+RUN pip install --no-cache-dir --upgrade pip setuptools==79.0.1 wheel && \
+    pip install --no-cache-dir attrs cython numpy decorator sympy cffi pyyaml pathlib2 \
+        psutil protobuf==3.20.0 scipy requests absl-py pybind11==3.0.1 pyelftools \
+        pytest ninja textX pydot pycryptodome
+
+# Toolkit, Ascend 950 kernels, NNAL and the matching B090 Toolbox.
+COPY common/Ascend-cann-toolkit_9.3.0.P251_linux-x86_64.run /supply/toolkit.run
 RUN bash /supply/toolkit.run --quiet --full --install-path=/usr/local/Ascend
-COPY common/Ascend-cann-950-ops_*.run /supply/ops950.run
+COPY common/Ascend-cann-950-ops_9.3.0.P251_linux-x86_64.run /supply/ops950.run
 RUN bash /supply/ops950.run --quiet --install --install-path=/usr/local/Ascend
-COPY common/Ascend-cann-nnal_*.run /supply/nnal.run
-RUN source /usr/local/Ascend/cann/set_env.sh && bash /supply/nnal.run --quiet --install --install-path=/usr/local/Ascend
-COPY common/Ascend-mindx-toolbox_*.run /supply/toolbox.run
+COPY common/Ascend-cann-nnal_9.3.0.P251_linux-x86_64.run /supply/nnal.run
+RUN source /usr/local/Ascend/cann/set_env.sh && \
+    bash /supply/nnal.run --quiet --install --install-path=/usr/local/Ascend
+COPY common/Ascend-mindx-toolbox_26.3.0_linux-x86_64.run /supply/toolbox.run
 RUN source /usr/local/Ascend/cann/set_env.sh && bash /supply/toolbox.run --quiet --install
-COPY config/env.sh /opt/tx_hy/env.sh
-RUN source /opt/tx_hy/env.sh && test -d "$ASCEND_OPP_PATH"
 
-# Stage 4. CPU Torch, PTA B090 release and Triton Ascend (after upstream Triton).
+# Stage 3: Fetch CPU PyTorch and the exact B090 PTA and post3 Ascend wheels.
+FROM python-installer AS downloads
+ARG FRAMEWORK_INDEX=https://pypi.org/simple
+RUN echo 'torch==2.13.0+cpu --hash=sha256:d20fa53ee744502fa4c69818a720b05ca0d37abd055d4f6e66cae155114bc691' | \
+    pip download --no-cache-dir --no-deps --only-binary=:all: --require-hashes \
+        --index-url https://download.pytorch.org/whl/cpu -d /wheels -r /dev/stdin
+RUN printf '%s\n' \
+        'torch-npu==2.13.0.post1 --hash=sha256:a992c3111aff0d7046c30a44ae9be095eeb42b3078b0590edfad86fcef19ee50' \
+        'triton-ascend==3.6.0.post3 --hash=sha256:1d8ff79a7930a5f32e5ba7a7900599344014a99b2fff782a9718cfc559f471c2' | \
+    pip download --no-cache-dir --no-deps --only-binary=:all: --require-hashes \
+        --index-url "$FRAMEWORK_INDEX" -d /wheels -r /dev/stdin
+
+# Install upstream Triton first so that Ascend supplies the final backend files.
 FROM cann-installer AS framework
-COPY py/torch/torch-*.whl /supply/torch/
-RUN python -m pip install --no-index --no-compile --no-deps /supply/torch/*.whl
-COPY py/torch/torch_npu-*.whl /supply/pta/
-RUN python -m pip install --no-index --no-compile --no-deps /supply/pta/*.whl
-COPY py/torch/triton_ascend-*.whl /supply/triton/
-RUN python -m pip install --no-index --no-compile --no-deps /supply/triton/*.whl
+ARG FRAMEWORK_INDEX=https://pypi.org/simple
+COPY --from=downloads /wheels/ /wheels/
+RUN pip install --no-cache-dir --index-url "$FRAMEWORK_INDEX" /wheels/torch-*.whl /wheels/torch_npu-*.whl
+RUN pip install --no-cache-dir --index-url "$FRAMEWORK_INDEX" triton==3.6.0 && \
+    pip install --no-cache-dir --index-url "$FRAMEWORK_INDEX" /wheels/triton_ascend-*.whl
 
-# Stage 5. Use the Toolkit DSL and retain its generated host binding.
-FROM framework AS extensions
-ARG JOBS=12
-RUN source /opt/tx_hy/env.sh && CMAKE_BUILD_PARALLEL_LEVEL=$JOBS python -c \
-    'import pybind11; assert pybind11.__version__=="3.0.1"; import cannbotdsl._host_runtime as h, opkit; print(h.__file__)'
+# Build TENPU using the installed CPU Torch / PTA pair.
+ARG TENPU_BRANCH=26.2.0_release_v2.17
+RUN pip install --no-cache-dir "packaging>=26.2" einops nvdlfw-inspect && \
+    git clone --depth 1 --branch ${TENPU_BRANCH} \
+        https://gitcode.com/Ascend/TransformerEngineNPU.git /opt/src/TransformerEngineNPU && \
+    pip install --no-cache-dir --no-build-isolation /opt/src/TransformerEngineNPU && \
+    git -C /opt/src/TransformerEngineNPU rev-parse HEAD > /opt/tenpu-commit.txt
 
-# Transformer Engine NPU and DeepEP sources, including the pinned submodules.
-COPY common/src.tgz /supply/
-COPY config/build-info/tenpu-commit.txt /opt/tx_hy/build-info/
-RUN mkdir -p /opt/src && tar xzf /supply/src.tgz -C /opt/src && \
-    test "$(git -C /opt/src/TransformerEngineNPU rev-parse HEAD)" = "$(cat /opt/tx_hy/build-info/tenpu-commit.txt)" && \
-    python -m pip install --no-index --no-build-isolation --no-compile --no-deps /opt/src/TransformerEngineNPU && \
-    rm -rf /opt/src/TransformerEngineNPU/{build,*.egg-info}
+# Install the three custom vendors offline, in reverse registration order.
+FROM framework AS operator-patches
+# Both wheels own hy_ops/__init__.py. Install the DSL registration last.
+COPY ops/ /supply/ops/
+RUN source /usr/local/Ascend/cann/set_env.sh && cd /supply/ops && \
+    bash cann-ops-nn-addmm_linux-x86_64.run --quiet && \
+    bash hy-ops-linux-x86_64.run --quiet && \
+    bash cann-ops-nn-embgrad_linux-x86_64.run --quiet && \
+    pip install --no-cache-dir --no-index --no-deps hy_ops-*.whl && \
+    pip install --no-cache-dir --no-index --no-deps cannbot_hy_ops-*-cp314-*.whl && \
+    python -c 'from importlib.metadata import version; assert version("cannbot-dsl") == "0.8.5"'
 
-# SHMEM SDK and DeepEP v1.0.2, compiled against this exact Torch/PTA pair.
-ARG DEEPEP_REV=d8bcec8f38dba3b0676526ea1facbf7146f215f8
-ARG SHMEM_REV=eb3d45a7e89365142c03dbd1a9ee06adf837a1dd
-COPY common/shmem-sdk.tgz common/pybind11-*.whl scripts/deepep.sh /supply/
-RUN tar xzf /supply/shmem-sdk.tgz -C /opt/src/DeepEP/third-party/shmem && bash /supply/deepep.sh
-
-# Stage 6. Keep vendor registration order: install Addmm first, then HY.
-FROM extensions AS operator-patches
-COPY py/ops/cann-ops-nn-addmm*.run /supply/addmm.run
-RUN source /opt/tx_hy/env.sh && bash /supply/addmm.run --quiet && test -d "$ASCEND_OPP_PATH/vendors/addmm_nn"
-COPY py/ops/hy-ops*.run /supply/hy.run
-RUN source /opt/tx_hy/env.sh && bash /supply/hy.run --quiet && test -d "$ASCEND_OPP_PATH/vendors/hy_ops"
-COPY py/ops/hy_ops-*.whl /supply/hy/
-RUN python -m pip install --no-index --no-deps --no-compile /supply/hy/*.whl
-COPY py/ops/cannbot_hy_ops-*.whl /supply/dsl/
-RUN python -m pip install --no-index --no-deps --no-compile /supply/dsl/*.whl
-
-# Recreate build metadata and remove transient files before the final copy.
-COPY config/ /opt/tx_hy/
-COPY scripts/verify.py /supply/
-RUN python /opt/tx_hy/check_versions.py && python /supply/verify.py && \
-    cd /opt/tx_hy/build-info && cp /etc/os-release . && python -V >python-version.txt && \
-    python -m pip list --format=json >pip-list.json && python -m pip list --format=freeze >pip-freeze.txt && \
-    find /opt/src -type d -name __pycache__ -prune -exec rm -rf {} +
-
-# Stage 7. Only the installed environment is copied. Driver and DCMI are host mounts.
+# Stage 4: Keep the installed software, without the build inputs or driver.
 FROM os AS runtime
-COPY --from=operator-patches /opt/ /opt/
-COPY --from=operator-patches /usr/local/Ascend/ /usr/local/Ascend/
-COPY --from=operator-patches /etc/Ascend/ /etc/Ascend/
-ENV CONDA_ENV_NAME=hunyuan4_tenpu CONDA_PREFIX=/opt/conda/envs/hunyuan4_tenpu \
-    PATH=/opt/conda/envs/hunyuan4_tenpu/bin:/opt/conda/bin:${PATH} \
-    PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONUNBUFFERED=1 ATB_CXX_ABI=1 \
-    LD_LIBRARY_PATH=/opt/tx_hy/cxx
-LABEL deepep.artifacts.cleaned="true" \
-      deepep.host_cxx_standard="17" \
-      deepep.source_revision="d8bcec8f38dba3b0676526ea1facbf7146f215f8" \
-      deepep.source_tag="v1.0.2" \
-      shmem.source_revision="eb3d45a7e89365142c03dbd1a9ee06adf837a1dd" \
-      tx_hy.cann.build="9.3.0.P251" \
-      tx_hy.cann.version="9.3.0" \
-      tx_hy.cannbot-dsl.precompiled="true" \
-      tx_hy.cannbot-dsl.source="CANN Toolkit" \
-      tx_hy.cannbot-dsl.version="0.8.5" \
-      tx_hy.pta.build="B090" \
-      tx_hy.pta.version="26.3.0" \
-      tx_hy.pybind11.version="3.0.1" \
-      tx_hy.toolbox.installer_sha256="693b322c2e3e9b9aaf9cf052eab1df6a2f5afeeeca2494ea4cd0e06325617741" \
-      tx_hy.toolbox.version="26.3.0" \
-      tx_hy.torch-npu.source_revision="fde4fe8bce960a2bcb96cafec0d39f8fd0ed72e3" \
-      tx_hy.torch-npu.version="2.13.0.post1" \
-      tx_hy.torch-npu.wheel_sha256="a992c3111aff0d7046c30a44ae9be095eeb42b3078b0590edfad86fcef19ee50" \
-      tx_hy.torchair.branch="26.3.0" \
-      tx_hy.torchair.source_revision="a20dfa063fef0260b86dfeb535bfb93458a48ad3" \
-      tx_hy.triton-ascend.version="3.6.0.post3" \
-      tx_hy.triton-ascend.wheel_sha256="1d8ff79a7930a5f32e5ba7a7900599344014a99b2fff782a9718cfc559f471c2"
-ENV PIP_CONSTRAINT=/opt/tx_hy/constraints.txt
-RUN mkdir -p /root/.cache /usr/local/dcmi /usr/local/Ascend/driver && \
-    touch /usr/local/bin/npu-smi && echo 'source /opt/tx_hy/env.sh' >>/root/.bashrc && \
-    printf '%s\n' '#!/bin/bash' 'set -e' 'source /opt/tx_hy/env.sh' 'exec "$@"' >/usr/local/bin/tx-hy-entrypoint && \
-    chmod 755 /usr/local/bin/tx-hy-entrypoint
-USER root
+ENV PYTHON_HOME=/usr/local/python3.14.8 PYTHONUNBUFFERED=1
+COPY --from=operator-patches /usr/local/python3.14.8 /usr/local/python3.14.8
+COPY --from=operator-patches /usr/local/Ascend /usr/local/Ascend
+COPY --from=operator-patches /etc/Ascend /etc/Ascend
+COPY --from=operator-patches /opt/tenpu-commit.txt /opt/tx_hy/tenpu-commit.txt
+
+# Match the reference environment directly, including non-interactive docker exec.
+ENV ASCEND_TOOLKIT_HOME=/usr/local/Ascend/cann-9.3.0.P251 \
+    ASCEND_TOOLKIT_LATEST_HOME=/usr/local/Ascend/ascend-toolkit/latest \
+    ATB_HOME_PATH=/usr/local/Ascend/nnal/atb/latest/atb/cxx_abi_1 \
+    DMI_HOME=/usr/local/Ascend/toolbox/latest/Ascend-DMI
+ENV ASCEND_HOME_PATH=${ASCEND_TOOLKIT_HOME} ASCEND_AICPU_PATH=${ASCEND_TOOLKIT_HOME} \
+    ASCEND_OPP_PATH=${ASCEND_TOOLKIT_HOME}/opp TOOLCHAIN_HOME=${ASCEND_TOOLKIT_HOME}/toolkit \
+    DMI_VENDOR=${DMI_HOME}/lib64/op_models/ac_models/vendors/customize
+ENV PYTHONPATH=${ASCEND_HOME_PATH}/python/site-packages:${ASCEND_OPP_PATH}/built-in/op_impl/ai_core/tbe \
+    CMAKE_PREFIX_PATH=${TOOLCHAIN_HOME}/tools/tikicpulib/lib/cmake:${ASCEND_HOME_PATH}/lib64/cmake
+ENV PATH=${ATB_HOME_PATH}/bin:${ASCEND_HOME_PATH}/tools/bishengir/bin:${ASCEND_HOME_PATH}/bin:${ASCEND_HOME_PATH}/tools/ccec_compiler/bin:${ASCEND_HOME_PATH}/tools/profiler/bin:${ASCEND_HOME_PATH}/tools/ascend_system_advisor/asys:${ASCEND_HOME_PATH}/tools/show_kernel_debug_data:${ASCEND_HOME_PATH}/tools/msobjdump:${PYTHON_HOME}/bin:${PATH}:${DMI_HOME}/bin
+ENV ATB_CXX_ABI=1 ATB_STREAM_SYNC_EVERY_KERNEL_ENABLE=0 ATB_STREAM_SYNC_EVERY_RUNNER_ENABLE=0 \
+    ATB_STREAM_SYNC_EVERY_OPERATION_ENABLE=0 ATB_OPSRUNNER_KERNEL_CACHE_LOCAL_COUNT=1 \
+    ATB_OPSRUNNER_KERNEL_CACHE_GLOABL_COUNT=5 ATB_WORKSPACE_MEM_ALLOC_ALG_TYPE=1 \
+    ATB_COMPARE_TILING_EVERY_KERNEL=0 ATB_SHARE_MEMORY_NAME_SUFFIX="" ATB_MATMUL_SHUFFLE_K_ENABLE=1 \
+    LCCL_DETERMINISTIC=0 LCCL_PARALLEL=0
+
+# DMI is last among custom vendors, immediately before ATB in LD_LIBRARY_PATH.
+ENV ASCEND_CUSTOM_OPP_PATH=${ASCEND_OPP_PATH}/vendors/embgrad_nn:${ASCEND_OPP_PATH}/vendors/hy_ops:${ASCEND_OPP_PATH}/vendors/addmm_nn:${DMI_VENDOR}
+ENV LD_LIBRARY_PATH=/usr/local/Ascend/driver/lib64:/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/driver/lib64/driver:/usr/local/dcmi:${ASCEND_TOOLKIT_LATEST_HOME}/tools/aml/lib64:${ASCEND_TOOLKIT_LATEST_HOME}/tools/aml/lib64/plugin
+ENV LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/lib64:${ASCEND_HOME_PATH}/lib64/plugin/opskernel:${ASCEND_HOME_PATH}/lib64/plugin/nnengine:${ASCEND_OPP_PATH}/built-in/op_impl/ai_core/tbe/op_tiling/lib/linux/x86_64:${LD_LIBRARY_PATH}
+ENV LD_LIBRARY_PATH=${ATB_HOME_PATH}/lib:${ATB_HOME_PATH}/examples:${ATB_HOME_PATH}/tests/atbopstest:${LD_LIBRARY_PATH}
+ENV LD_LIBRARY_PATH=${ASCEND_OPP_PATH}/vendors/embgrad_nn/op_api/lib:${ASCEND_OPP_PATH}/vendors/hy_ops/op_api/lib:${ASCEND_OPP_PATH}/vendors/addmm_nn/op_api/lib:${DMI_VENDOR}/op_api/lib:${LD_LIBRARY_PATH}
+
+# Keep the sourceable environment used by existing training scripts.
+RUN printf 'export %s="%s"\n' PATH "$PATH" LD_LIBRARY_PATH "$LD_LIBRARY_PATH" \
+        ASCEND_CUSTOM_OPP_PATH "$ASCEND_CUSTOM_OPP_PATH" > /opt/tx_hy/env.sh && \
+    mkdir -p /usr/local/dcmi /usr/local/Ascend/driver && touch /usr/local/bin/npu-smi && \
+    command -v ascend-dmi && \
+    for vendor in ${ASCEND_CUSTOM_OPP_PATH//:/ }; do test -d "$vendor/op_api/lib"; done && \
+    python -c 'from importlib.metadata import version; assert [version(p) for p in ("torch", "torch-npu", "triton-ascend", "transformer-engine")] == ["2.13.0+cpu", "2.13.0.post1", "3.6.0.post3", "2.17.1"]'
+
+# Compile the host binding while build tools and headers are present.
+ARG JOBS=24
+RUN CMAKE_BUILD_PARALLEL_LEVEL=$JOBS python -c 'import cannbotdsl._host_runtime, opkit'
+LABEL tx_hy.cann.build="9.3.0.P251" tx_hy.toolbox.version="26.3.0" \
+      tx_hy.torch-npu.version="2.13.0.post1" tx_hy.triton-ascend.version="3.6.0.post3"
 WORKDIR /workspace
-ENTRYPOINT ["bash"]
-CMD ["-c", "sleep infinity"]
+CMD ["/bin/bash"]

@@ -1,6 +1,0 @@
-torch	torch-2.13.0+cpu-cp314-cp314-manylinux_2_28_x86_64.whl
-torch-npu	torch_npu-2.13.0.post1-cp314-cp314-manylinux_2_28_x86_64.whl
-triton-ascend	triton_ascend-3.6.0.post3-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_34_x86_64.whl
-toolkit	Ascend-cann-toolkit_9.3.0.P251_linux-x86_64.run
-nnal	Ascend-cann-nnal_9.3.0.P251_linux-x86_64.run
-ops	Ascend-cann-950-ops_9.3.0.P251_linux-x86_64.run

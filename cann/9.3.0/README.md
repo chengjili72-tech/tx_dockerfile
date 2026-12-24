@@ -1,76 +1,112 @@
-# 在 TencentOS Server 4 上构建 Ascend 950 镜像
+# 构建 Ascend 950 的 CANN 9.3.0.P251 镜像
 
-两份 Dockerfile 都从 `mirrors.tencent.com/tencentos/tencentos4:latest` 开始。阶段划分参考 [Ascend CANN Dockerfile](https://github.com/Ascend/cann-container-image/blob/main/cann/9.3.0-beta.2-310p-ubuntu22.04-py3.12/Dockerfile)。平台为 x86_64，安装 950 算子包，运行时挂载宿主机驱动。
+四份 Dockerfile 适用于 Linux x86_64。Ubuntu 使用 `ubuntu:24.04`，TencentOS Server 4 使用 `mirrors.tencent.com/tencentos/tencentos4:latest`。构建时从源码安装 CPython，运行时挂载宿主机驱动。镜像不包含 Conda、DeepEP 和 SHMEM。
 
-## 构建
+| 参数 | Python | PyTorch | torch-npu | Ubuntu 24.04 | TencentOS Server 4 |
+|---|---|---|---|---|---|
+| 313 | 3.13.16 | 2.10.0+cpu | 2.10.0.post8 | [Dockerfile](9.3.0-950-ubuntu24.04-py3.13-torch2.10) | [Dockerfile](9.3.0-950-tlinux4.6-py3.13-torch2.10) |
+| 314 | 3.14.8 | 2.13.0+cpu | 2.13.0.post1 | [Dockerfile](9.3.0-950-ubuntu24.04-py3.14-torch2.13) | [Dockerfile](9.3.0-950-tlinux4.6-py3.14-torch2.13) |
 
-宿主机需要 Bash、Python 3.9+ 和 Docker，能拉取基础镜像和访问 TencentOS 软件源。构建不占用 NPU。切换到本目录后，将下面三个变量指向本地材料。示例假设仓库位于 `tx_hy_images/tx_dockerfile`。
+## 准备安装包
+
+宿主机需要 Bash、Python 3.9+ 和 Docker。构建不占用 NPU。下列命令假定仓库位于 `tx_hy/tx_hy_images/tx_dockerfile`。在其他位置构建时，先将 `PACKAGES` 和 `REBUILT` 设为实际路径。只构建 Ubuntu 时可以省略 `REBUILT`。
 
 ```bash
 cd cann/9.3.0
-IMAGES=$(realpath ../../..)
-PACKAGES=$(realpath "$IMAGES/../packages/tx_1215")
-INPUTS="$IMAGES/tx_hy_dockerfiles_20261221/inputs"
-TESTS="$IMAGES/image_tests_20261218"
-docker pull mirrors.tencent.com/tencentos/tencentos4:latest
-BUILD_NETWORK=host bash build.sh 313 "$PACKAGES" "$INPUTS" tx_hy_tenpu:9.3.0-py313-tencentos4-local
-BUILD_NETWORK=host bash build.sh 314 "$PACKAGES" "$INPUTS" tx_hy_tenpu:9.3.0-py314-tencentos4-local
+export PACKAGES="$(realpath ../../../../packages/tx_1215)"
+export REBUILT="$(realpath ../../../tencentos4_ops_gcc12_20261222)"
 ```
 
-`build.sh` 按 SHA-256 清单准备临时上下文，构建结束后清理。每次约需 7 GiB 临时空间，另需 Docker 层存储。可以设置 `TMPDIR` 和 DeepEP 编译并发数 `JOBS`。只有需要宿主机联网配置时才设置 `BUILD_NETWORK=host`。若要保留上下文、调整参数或单独验证某一层，可直接执行以下命令。
-
-```bash
-ctx=$(mktemp -d)
-python3 prepare.py 313 "$PACKAGES" "$INPUTS" "$ctx/context"
-docker build --target cann-installer -t local/cann:313 "$ctx/context"
-docker build -t local/tenpu:313 "$ctx/context"
-```
-
-构建上下文包含私有发行包，应保存在仓库外。只把配方、脚本和清单纳入版本管理。基础镜像的 latest 标签和 DNF 源会变化，需要固定基础镜像时可传入 `--build-arg BASE_IMAGE=mirrors.tencent.com/tencentos/tencentos4@sha256:...`。
-
-## 安装包来源
-
-`prepare.py` 只读取对应 ABI 的清单。表中 `V` 取 313 或 314。
-
-| 组件 | 相对 PACKAGES 的目录 | 安装方式 |
+| 组件 | 离线输入 | 内容 |
 |---|---|---|
-| CANN 9.3.0.P251 | `cann_9.3.0_b090` | Toolkit、950 Ops、NNAL 各自独立安装 |
-| Toolbox 26.3.0 | `toolbox_b090` | 独立安装，注册 DMI 算子 |
-| PTA 26.3.0 B090 | `pta_26.3.0/pta_b090_realease` | 使用发行目录的原始拼写，按 CPython ABI 选 wheel |
-| Triton Ascend 3.6.0.post3 | `triton_post3` | 先安装上游 Triton 3.6.0，再安装适配 wheel |
-| Addmm 和 HY 补丁 | `op_pythonV` | Addmm、HY 两个 run 包和两个 Python wheel 分四层安装 |
+| CANN 9.3.0.P251 | `$PACKAGES/cann_9.3.0_b090` | Toolkit、950 Ops 和 NNAL 的 x86_64 安装包 |
+| Ascend-DMI | `$PACKAGES/toolbox_b090` | `Ascend-mindx-toolbox_26.3.0_linux-x86_64.run` |
+| Ubuntu 的 Embedding Grad | `$PACKAGES/1222_embedding_grad` | 两个 Python 版本共用一个安装包 |
+| Ubuntu 的 Addmm 和 HY | `$PACKAGES/op_python313` 或 `$PACKAGES/op_python314` | 两个安装包、hy_ops 和 cannbot_hy_ops 两个 wheel |
+| TencentOS 的全部算子补丁 | `$REBUILT/313` 或 `$REBUILT/314` | GCC 12.3.1 重编的三个安装包和两个 wheel |
 
-其余输入来自独立的离线材料目录，克隆本仓库后需另行取得。无需预先加载业务镜像。
+`prepare.py` 根据 `locks/common.sha256` 和系统、Python 版本对应的清单校验这 9 个文件。TencentOS 缺少重编包时会停止构建。两个 HY wheel 都包含 `hy_ops/__init__.py`，因此安装时先装 hy_ops，再装 cannbot_hy_ops，保留 DSL 注册逻辑。
 
-- `INPUTS/common` 包含 Miniforge、编译用 pybind11、`src.tgz` 和 `shmem-sdk.tgz`。源码包保留 TransformerEngineNPU、DeepEP 和 fmt、deep_jit、shmem 子模块的 Git 版本信息。SDK 包含 `install/shmem`，复用原环境编译的 SDK。DeepEP 在新系统中从源码构建。
-- `INPUTS/V/conda` 包含显式清单指定的 Conda 包，`INPUTS/V/torch` 放 CPU PyTorch wheel，`INPUTS/V/pip` 放 Python 依赖。在准备本批材料时，antlr4-python3-runtime、llnl-hatchet 和 cp313 的 NumPy 从参考环境按单包重新封装，其余依赖使用锁定的发行包。
-- `locks/common.sha256` 和 `locks/V.sha256` 列出所需文件及摘要。当前交付的 INPUTS 同时存有部分发行包副本，脚本对表中组件始终读取 PACKAGES。
-
-## 替换组件
-
-1. 将发行包放入上表对应目录。路径有变时修改 `prepare.py` 的来源映射。保留不同 ABI 的文件名后缀。
-2. 计算新文件的 `sha256sum`，替换对应的 `locks/*.sha256` 记录。清单中的路径是构建上下文的相对路径，同一组件只保留一版。更新 `locks/V/build-info` 中对应的版本记录和 Dockerfile 的 LABEL。Python 包版本变化时同步更新 `packages.json`、`constraints.txt` 和相关检查。
-3. 重新运行 `build.sh`。仅替换 HY 包时，前面的 CANN、PTA 和 DeepEP 层可以复用。更改 Python 依赖时，后续依赖它的层会重新构建。更换 DeepEP 时同步调整源码包、SDK、提交号和 `scripts/verify.py` 的发行标签。
-4. 在新容器中执行下方回归。运行阶段仅从构建阶段复制安装目录和 Ascend 安装记录。不要把测试容器提交为发行镜像。
-
-### 兼容性
-
-- 通过 `/opt/tx_hy/cxx` 单独引入 Conda 的 libstdc++，满足 HY 和 SHMEM 所需的 GLIBCXX_3.4.32。系统默认库保留。
-- cp313 的 NumPy 1.26.4 从 BLAS 请求 CBLAS 符号。对 TencentOS libblas 的私有副本增加 libcblas 依赖。以后更新 BLAS 时要重建该层。cp314 的 NumPy 自带 OpenBLAS。
-- DeepEP 编译时临时安装 pybind11 3.0.4，运行环境恢复 3.0.1。CANNBotDSL 使用 Toolkit 自带版本，保留生成的 Python 绑定。
-- 使用 `bash -lc` 或交互式 Bash 加载 `/opt/tx_hy/env.sh`。其他入口需显式 source 该脚本。自定义算子查找顺序为 HY、Addmm、DMI。
-
-## 回归
-
-测试需要宿主机驱动和四张空闲的 Ascend 950 卡，默认使用 0 至 3 卡。脚本使用特权临时容器和 host 网络，仅在可信设备上运行。测试脚本和 wheel 只读挂载，测试日志可在宿主机重定向保存。
+## 构建
 
 ```bash
-bash test.sh 313 tx_hy_tenpu:9.3.0-py313-tencentos4-local "$PACKAGES" "$TESTS"
-bash test.sh 314 tx_hy_tenpu:9.3.0-py314-tencentos4-local "$PACKAGES" "$TESTS"
+bash build.sh ubuntu 313
+bash build.sh ubuntu 314
+bash build.sh tencentos 313
+bash build.sh tencentos 314
 ```
 
-`test.sh` 调用外部 `image_tests_20261218/inside.sh all`，核对 PTA wheel 文件、算子、Triton、图内多流、ACL、ABI、DeepEP EP2/EP4 及四卡训练，再执行 ascend-dmi。Torch 2.10.0 B090 未提供 FXRT，对应子项应显示 SKIP。
+每次构建会在 `TMPDIR` 下创建约 5.7 GiB 的临时目录，结束后自动清理。Docker 层另占空间。默认镜像标签为 `tx_hy_tenpu:9.3.0-<系统>-py<版本参数>-local`。可用 `TAG` 指定其他标签，用 `JOBS` 调整编译并发数，默认值为 24。脚本将其余参数传给 `docker build`。
 
-## 本地验证记录
+构建时需要访问系统软件源、华为云 Python 镜像、PyTorch CPU 仓库、PyPI 和 GitCode。PyTorch、PTA 和 Triton-Ascend 的 wheel 都由 pip 在线下载并校验 SHA-256。PTA 和 Triton-Ascend 的摘要分别取自 `pta_26.3.0/pta_b090_realease` 和 `triton_post3` 的发行包。构建时无需这两个目录。安装顺序为 Triton 3.6.0、Triton-Ascend 3.6.0.post3、TransformerEngineNPU。TENPU 从 `26.2.0_release_v2.17` 分支构建，实际提交号保存在镜像的 `/opt/tx_hy/tenpu-commit.txt`。
 
-2026-12-22 在 Ascend 950 PR 的 0–3 卡上完成两份配方的构建和回归。基础镜像摘要为 `sha256:73fe553d434d7ffc623eb40a45f4587b47956e0fcd0fe5c10b18521d3b280482`。两套均通过 85 个发行包版本检查、PTA wheel 比对、HY 算子、Triton、两组多流各 100 次、四卡 ACL、DeepEP EP2 和 EP4、30 步四卡模型训练及 ascend-dmi 26.3.0。两套训练的最终 loss 均为 0.00629113。两套 #6519 ABI 检查均通过，FXRT 子项在 3.14 通过，在 3.13 按上述条件跳过。
+在需要宿主机网络、HTTPS 代理和腾讯镜像源的环境中，可按下面的命令构建。TencentOS 省略 `UBUNTU_MIRROR`。代理从宿主机环境读取。默认的 `PIP_INDEX_URL` 和 `FRAMEWORK_INDEX` 均指向 PyPI，后者用于 PTA、Triton 和框架依赖。
+
+```bash
+BUILD_NETWORK=host bash build.sh ubuntu 313 \
+    --build-arg https_proxy --build-arg HTTPS_PROXY \
+    --build-arg UBUNTU_MIRROR=http://mirrors.tencent.com/ubuntu/ \
+    --build-arg FRAMEWORK_INDEX=https://mirrors.tencent.com/pypi/simple
+```
+
+## 验证
+
+在上面的目录执行命令。只检查版本和路径时使用 `check`，无需挂载驱动或算子测试文件。
+
+```bash
+bash test.sh ubuntu 313 tx_hy_tenpu:9.3.0-ubuntu-py313-local check
+```
+
+默认测试使用特权临时容器、宿主机网络和一张空闲的 Ascend 950。仅在可信环境中运行。先用 `npu-smi info` 确认卡号，再设置 `ASCEND_RT_VISIBLE_DEVICES`。脚本只读挂载驱动、DCMI 和 `PACKAGES` 下的原始测试目录。使用自定义标签时，将标签作为第三个参数传入。
+
+```bash
+export ASCEND_RT_VISIBLE_DEVICES=0
+bash test.sh ubuntu 313
+bash test.sh ubuntu 314
+bash test.sh tencentos 313
+bash test.sh tencentos 314
+```
+
+脚本先检查直接执行和登录 Shell 中的版本及环境变量。如果本地同时存在 PTA 和 Triton-Ascend 发行包目录，脚本还会逐文件比对两个模块并使用 `ldd` 检查 PTA 动态库。
+
+单卡测试运行 Ascend-DMI 查询、Triton 加法、HY indexer、TENPU LayerNorm 前反向和 SGD 更新、Embedding Grad 重复性、Addmm 收敛性及 HY 注意力测试。全部通过后输出 `PASS <系统> cp<版本参数> NPU <卡号>`。
+
+镜像通过 Docker `ENV` 设置算子路径，启动后可直接执行 `python`。`ASCEND_CUSTOM_OPP_PATH` 按 embgrad_nn、hy_ops、addmm_nn、Ascend-DMI 排序。`LD_LIBRARY_PATH` 的前四项依次为这四个目录的 `op_api/lib`，后面依次是 ATB、CANN、驱动、DCMI 和 AML。已有训练脚本可继续加载 `/opt/tx_hy/env.sh`。
+
+## 2026-12-24 本地验证记录
+
+本次构建使用上述腾讯软件源配置。四个镜像的 TENPU 提交号均为 `cdfbd5f86f5c2c8f7d025efc6d7d0fc2c75ae0cf`。基础镜像标签、TENPU 分支及未锁定的依赖可能随时间变化。下表记录本次构建的结果。
+
+| 镜像标签（仓库名为 `tx_hy_tenpu`） | 镜像 ID | PTA 文件数 | Triton 文件数 | PTA 动态库数 |
+|---|---|---:|---:|---:|
+| `9.3.0-ubuntu-py313-local` | `c69ca6607f94` | 2,561 | 367 | 9 |
+| `9.3.0-ubuntu-py314-local` | `419ec8ce5f36` | 2,719 | 367 | 40 |
+| `9.3.0-tencentos-py313-local` | `29446d4e291e` | 2,561 | 367 | 9 |
+| `9.3.0-tencentos-py314-local` | `0a3bad84db80` | 2,719 | 367 | 40 |
+
+逐文件比对 `torch_npu/` 和 `triton/` 后未发现差异。挂载驱动后，表中所有 PTA 动态库均能解析依赖。`ASCEND_CUSTOM_OPP_PATH` 和 `LD_LIBRARY_PATH` 与对应的 2026-12-23 参考镜像完全一致。
+
+四个镜像均通过 Ascend 950 PR 单卡回归。每个镜像的 Embedding Grad 结果连续 20 次相同，两组 Addmm 用例均收敛，5 个 Flash Attention 用例全部通过。Triton 内核、HY indexer、稀疏注意力前反向、TENPU 训练步骤和 Ascend-DMI 26.3.0 查询均通过。
+
+### 四卡训练复测
+
+四卡用例单独使用仓库外的 `image_tests_20261218/audit/model.py`。只在 0–3 号卡均空闲时执行。测试会检查 HCCL AllReduce、30 步 BF16 训练及四个进程的参数一致性。
+
+```bash
+model=$(realpath ../../../image_tests_20261218/audit/model.py)
+image=tx_hy_tenpu:9.3.0-ubuntu-py313-local
+docker run --rm --privileged --network host --shm-size 16g --ulimit memlock=-1:-1 \
+    -e ASCEND_RT_VISIBLE_DEVICES=0,1,2,3 -e OMP_NUM_THREADS=4 \
+    -e HCCL_NPU_SOCKET_PORT_RANGE=34200-34399 -e HCCL_HOST_SOCKET_PORT_RANGE=34400-34599 \
+    -v /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro -v /usr/local/dcmi:/usr/local/dcmi:ro \
+    -v "$model:/model.py:ro" "$image" timeout 300 python -m torch.distributed.run \
+    --standalone --nproc-per-node=4 /model.py
+```
+
+四个镜像均通过四卡训练。每次训练的平均 loss 从 7.109479 降至 0.006291，四个进程的最终参数完全一致。Ubuntu 3.13 首轮在 2 号卡的 HCCL AllReduce 初始化阶段遇到 `RunAicpuIndOpThreadInit` 异常。确认 0–3 号卡空闲后，使用相同镜像和参数复测通过。尚未确定首次失败的原因。
+
+### 已知限制
+
+全局 `pip check` 仍有报告。参考镜像同样缺少 affinity-bind、mindstudio-kpp、ms-service-profiler 和 msboost 声明的部分依赖，且 Toolkit 中的 `te 0.4.0` 被 pip 标记为平台不匹配。该包与本次安装的 TransformerEngineNPU 2.17.1 是两个不同的发行包。
+
+四个镜像通过在线源安装了 NumPy 2.5.5，超出 mindstudio-kl 26.3.0 声明的 `numpy<=1.26.4`。Python 3.14 的参考镜像也有此提示。Python 3.13 的参考镜像使用单独封装的 NumPy 1.26.4。本次未验证这些辅助工具。

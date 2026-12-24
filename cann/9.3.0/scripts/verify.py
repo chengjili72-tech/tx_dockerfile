@@ -1,50 +1,48 @@
-"""Validate the installed distributions and both DeepEP entry points without an NPU."""
-import hashlib
-import json
+"""Check the runtime and the exact search order even without a mounted driver."""
+import importlib.util
+import os
 import platform
-import subprocess
 import sys
-import sysconfig
-import zipfile
-from importlib import metadata
+from importlib.metadata import version
 from pathlib import Path
 
-from packaging.utils import canonicalize_name
+system, abi = sys.argv[1:]
+release = platform.freedesktop_os_release()
+assert (release["ID"], release["VERSION_ID"]) == (system, {"ubuntu": "24.04", "tencentos": "4"}[system])
+python, torch, pta = {
+    "313": ("3.13.16", "2.10.0+cpu", "2.10.0.post8"),
+    "314": ("3.14.8", "2.13.0+cpu", "2.13.0.post1"),
+}[abi]
+assert platform.python_version() == python and sys.prefix == f"/usr/local/python{python}", sys.version
+expected = {
+    "torch": torch, "torch-npu": pta, "triton": "3.6.0", "triton-ascend": "3.6.0.post3",
+    "transformer-engine": "2.17.1", "cannbot-dsl": "0.8.5",
+    "hy-ops": "1.0.0", "cannbot-hy-ops": "0.1.0",
+}
+for name, target in expected.items():
+    assert version(name) == target, (name, version(name), target)
+assert importlib.util.find_spec("deep_ep") is None
+for path in ("/opt/conda", "/opt/src/DeepEP", "/supply", "/wheels"):
+    assert not Path(path).exists(), path
 
-config = Path("/opt/tx_hy")
-site = Path(sysconfig.get_path("purelib"))
-actual = {canonicalize_name(d.name): d.version for d in metadata.distributions(path=[str(site)])}
-expected = json.loads((config / "packages.json").read_text())
-errors = {k: (v, actual.get(canonicalize_name(k))) for k, v in expected.items()
-          if actual.get(canonicalize_name(k)) != v}
-if errors:
-    raise SystemExit(f"Distribution versions (expected, installed): {errors}")
-
-src = Path("/opt/src/DeepEP")
-info = json.loads((src / "deep_ep/_build_info.json").read_text())
-wheel, = Path("/tmp/dist").glob("*.whl")
-with zipfile.ZipFile(wheel) as archive:
-    for name in archive.namelist():
-        if name.startswith("deep_ep/") and not name.endswith("/"):
-            for base in (src, site):
-                if (base / name).read_bytes() != archive.read(name):
-                    raise SystemExit(f"DeepEP wheel mismatch: {base/name}")
-
-
-def revision(path):
-    return subprocess.check_output(["git", "-C", path, "rev-parse", "HEAD"], text=True).strip()
-
-
-report = dict(
-    deepep_repository="https://github.com/lueelu/DeepEP.git", deepep_tag="v1.0.2",
-    deepep_branch=None, deepep_revision=revision(src), shmem_revision=revision(src / "third-party/shmem"),
-    package_version=actual["ascend-deepep"], source_sha256=info["source_sha256"],
-    python_version=sys.version, torch=actual["torch"], torch_npu=actual["torch-npu"],
-    build_torch_npu=actual["torch-npu"], cann=info["cann"], build_pybind11="3.0.4",
-    source_native_runtime=str((src / "deep_ep/.native-build").resolve()),
-    wheel_sha256=hashlib.sha256(wheel.read_bytes()).hexdigest(), test_artifacts_in_image=False,
-    runtime_environment=dict(python=platform.python_version(), pybind11=actual["pybind11"],
-                             torch_npu=actual["torch-npu"], cann=Path("/usr/local/Ascend/cann").resolve().name[5:])
-)
-(config / "deepep-release.json").write_text(json.dumps(report, indent=2) + "\n")
-print(f"Verified {len(expected)} distribution versions and DeepEP wheel")
+root = "/usr/local/Ascend"
+home = root + "/cann-9.3.0.P251"
+atb = root + "/nnal/atb/latest/atb/cxx_abi_1"
+dmi = root + "/toolbox/latest/Ascend-DMI/lib64/op_models/ac_models/vendors/customize"
+assert Path(root + "/cann").resolve() == Path(home)
+assert os.environ["ASCEND_HOME_PATH"] == home
+assert Path(atb + "/lib/libatb.so").is_file()
+vendors = [home + "/opp/vendors/" + v for v in ("embgrad_nn", "hy_ops", "addmm_nn")] + [dmi]
+libraries = [v + "/op_api/lib" for v in vendors] + [
+    atb + "/lib", atb + "/examples", atb + "/tests/atbopstest",
+    home + "/lib64", home + "/lib64/plugin/opskernel", home + "/lib64/plugin/nnengine",
+    home + "/opp/built-in/op_impl/ai_core/tbe/op_tiling/lib/linux/x86_64",
+    root + "/driver/lib64", root + "/driver/lib64/common", root + "/driver/lib64/driver",
+    "/usr/local/dcmi", root + "/ascend-toolkit/latest/tools/aml/lib64",
+    root + "/ascend-toolkit/latest/tools/aml/lib64/plugin",
+]
+for key, entries in {"ASCEND_CUSTOM_OPP_PATH": vendors, "LD_LIBRARY_PATH": libraries}.items():
+    assert os.environ[key].split(":") == entries, (key, os.environ[key])
+for directory in libraries[:4]:
+    assert Path(directory, "libcust_opapi.so").is_file(), directory
+print("PASS", release["PRETTY_NAME"], python, expected, "vendor and library order")

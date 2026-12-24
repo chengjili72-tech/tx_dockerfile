@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
-# Usage: bash build.sh 313|314 /path/to/tx_1215 /path/to/inputs [tag]
+# Build with a private, verified context. Extra arguments go to docker build.
 set -euo pipefail
-if [[ $# -lt 3 || $# -gt 4 || ! $1 =~ ^31[34]$ ]]; then
-    echo "Usage: bash build.sh 313|314 PACKAGES OFFLINE_INPUTS [TAG]" >&2
+if [[ $# -lt 2 || ! $1 =~ ^(ubuntu|tencentos)$ || ! $2 =~ ^31[34]$ ]]; then
+    echo 'Usage: bash build.sh ubuntu|tencentos 313|314 [docker build options...]' >&2
     exit 2
 fi
+os=$1 abi=$2
+shift 2
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+images=$(realpath "$here/../../..")
+packages=${PACKAGES:-"$images/../packages/tx_1215"}
+rebuilt=${REBUILT:-"$images/tencentos4_ops_gcc12_20261222"}
+tag=${TAG:-"tx_hy_tenpu:9.3.0-$os-py$abi-local"}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/tenpu-build.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
-python3 "$here/prepare.py" "$1" "$2" "$3" "$tmp/context"
-docker build --network "${BUILD_NETWORK:-default}" --build-arg JOBS="${JOBS:-12}" \
-    -t "${4:-tx_hy_tenpu:9.3.0-py$1-tencentos4-local}" "$tmp/context"
+python3 "$here/prepare.py" "$os" "$abi" "$packages" "$tmp/context" --rebuilt "$rebuilt"
+docker build --network "${BUILD_NETWORK:-default}" --build-arg JOBS="${JOBS:-24}" \
+    -t "$tag" "$@" "$tmp/context"
